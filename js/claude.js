@@ -84,15 +84,29 @@ const RULES = `Regras:
 - Termine a resposta com UM único bloco \`\`\`json\`\`\` e nada depois dele.`;
 
 /** Procura partidas e diagramas contidos num livro. */
-export async function findBook(title) {
-  const system = `Você é um bibliotecário especialista em literatura de xadrez e ajuda um estudante a montar a biblioteca de estudo dele.
-Dado o nome de um livro, use a busca na web para identificá-lo (título exato, autor, ano) e encontrar as partidas e posições (diagramas) que ele contém: índices de partidas do livro, coleções de partidas do livro em sites como chessgames.com, resenhas, PGNs publicados, sumários.
+export async function findBook(book) {
+  const b = typeof book === 'string' ? { title: book } : book;
+  const system = `Você é um bibliotecário especialista em literatura de xadrez e ajuda um estudante brasileiro a montar a biblioteca de estudo dele.
+Dado um livro, use a busca na web para identificá-lo (título exato, autor, ano) e encontrar as partidas e posições (diagramas) que ele contém: índices de partidas do livro, coleções de partidas do livro em sites como chessgames.com, resenhas, PGNs publicados, sumários.
+Livros em português:
+- Muitas vezes o livro é uma edição brasileira ou portuguesa de uma obra estrangeira (ex.: "Meu Sistema" = "My System", de Nimzowitsch). Identifique a obra original e pesquise também pelo título original: a tradução traz as mesmas partidas e diagramas. Informe o título original em "original_title".
+- Se for uma obra escrita originalmente em português, pesquise em fontes em português (sites e blogs de xadrez brasileiros, CBX, descrições de editoras e livrarias, Estante Virtual) e também pelos jogadores e partidas que o livro cita.
+- Livros em português usam notação com R (rei), D (dama), T (torre), B (bispo), C (cavalo). Converta sempre para a notação inglesa (K, Q, R, B, N) no PGN.
+- Capítulos, legendas e notas devem ficar em português; se souber como a edição brasileira chama o capítulo, use esse nome.
 Retorne no máximo 40 itens.
 ${ITEM_FORMAT}
 ${RULES}
 Formato final:
-{"book":{"title":"...","author":"...","year":"...","summary":"2-3 frases sobre o livro"},"items":[...],"notes":"o que foi encontrado e limitações (ex.: diagramas não disponíveis online)"}`;
-  const text = await ask({ system, content: `Livro: ${title}`, tools: WEB, effort: 'medium' });
+{"book":{"title":"...","original_title":"título original, se for tradução; senão vazio","author":"...","year":"...","summary":"2-3 frases em português sobre o livro"},"items":[...],"notes":"o que foi encontrado e limitações (ex.: diagramas não disponíveis online)"}`;
+  const desc = [
+    `Livro: ${b.title}`,
+    b.author && `Autor: ${b.author}`,
+    b.original && `Título original: ${b.original}`,
+    b.publisher && `Editora: ${b.publisher}`,
+    b.year && `Ano: ${b.year}`,
+    b.isbn && `ISBN: ${b.isbn}`,
+  ].filter(Boolean).join('\n');
+  const text = await ask({ system, content: desc, tools: WEB, effort: 'medium' });
   return parseJson(text);
 }
 

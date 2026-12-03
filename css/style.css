@@ -365,3 +365,9 @@ button.link { background: none; border: 0; color: var(--muted); padding: 10px 0 
 .top-games small { color: var(--muted); }
 .top-games b { color: var(--brass-2); }
 .top-games em { color: var(--muted); font-style: normal; font-size: 12px; }
+
+/* ---------- livros em português ---------- */
+.badge.pt { color: #9fd18b; border-color: rgba(159,209,139,.45); background: rgba(0,156,59,.12); }
+.pick-item .orig { font-style: italic; }
+.pick-item .badges { margin-top: 2px; }
+.search-bar .scan { white-space: nowrap; }

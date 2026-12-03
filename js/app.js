@@ -50,8 +50,19 @@ export function parsePgn(pgn = '') {
   body = body.replace(/\$\d+/g, ' ').replace(/\d+\.+/g, ' ');
   const sans = body.split(/\s+/)
     .filter(t => t && !/^(1-0|0-1|1\/2-1\/2|½-½|\*)$/.test(t))
-    .map(t => t.replace(/[!?+#]+$/, '').replace(/^0-0-0/, 'O-O-O').replace(/^0-0/, 'O-O'));
-  return { headers, sans };
+    .map(t => t.replace(/e\.?p\.?$/i, '').replace(/[!?+#]+$/, '').replace(/^0-0-0/, 'O-O-O').replace(/^0-0/, 'O-O'))
+    .filter(Boolean);
+  // Notação portuguesa (R rei, D dama, T torre, B bispo, C cavalo) → inglesa.
+  const pt = sans.some(t => /^[CDT]/.test(t) || /[18]=?[DTC]$/.test(t));
+  if (pt) {
+    const P = { R: 'K', D: 'Q', T: 'R', B: 'B', C: 'N' };
+    for (let i = 0; i < sans.length; i++) {
+      sans[i] = sans[i]
+        .replace(/^([RDTBC])/, (_, c) => P[c])
+        .replace(/([a-h][18])=?([DTBC])$/, (_, sq, c) => `${sq}=${P[c]}`);
+    }
+  }
+  return { headers, sans, pt };
 }
 
 function newGame(fen) { try { return new Chess(fen); } catch { return null; } }
@@ -274,7 +285,7 @@ function finishEditor() {
 }
 
 function pasteDialog() {
-  const m = modal(`<h3>Colar PGN ou FEN</h3>
+  const m = modal(`<h3>Colar PGN ou FEN</h3><p class="meta">Aceita notação em português (R, D, T, B, C), como nos livros brasileiros: 1. e4 e5 2. Cf3 Cc6 3. Bb5…</p>
     <textarea id="paste-txt" rows="9" placeholder='[White "Morphy"]...\n1. e4 e5 2. Nf3 d6 ...\n\nou uma FEN: r1bqkbnr/pppp1ppp/2n5/...'></textarea>
     <div class="actions"><button data-close>Cancelar</button><button class="primary" id="paste-ok">Carregar</button></div>`);
   $('#paste-txt').focus();
@@ -463,46 +474,64 @@ function renderBooks(arg) {
   const v = $('.view[data-view="livros"]');
   if (arg) return renderBook(v, arg);
   const books = store.data.books;
+  const scan = pub_.canScanBarcode();
   v.innerHTML = `
     <header class="page-head"><p class="eyebrow">Estante</p><h1>Seus livros</h1>
-      <p class="lede">Digite o nome de um livro. Eu identifico o livro na Open Library (grátis) e, com a chave do Claude configurada, procuro as partidas e diagramas dele.</p></header>
+      <p class="lede">Digite o título, o autor ou o ISBN, em português ou no original. Eu identifico o livro (Open Library e base brasileira de ISBN, grátis) e, com a chave do Claude, procuro as partidas e diagramas dele.</p></header>
     <form class="search-bar" id="book-form">
-      <input name="title" value="${esc(B.q)}" placeholder="Ex.: Meu Sistema — Nimzowitsch" autocomplete="off" required>
+      <input name="title" value="${esc(B.q)}" placeholder="Ex.: Meu Sistema, Capablanca ou 978-85-…" autocomplete="off" list="pt-books" required>
+      <datalist id="pt-books">${pub_.PT_CATALOG.map(c => `<option value="${esc(c.title)}">${esc(c.author)}</option>`).join('')}</datalist>
       <button class="primary" ${B.busy ? 'disabled' : ''}>Procurar livro</button>
+      ${scan ? `<label class="btn scan" title="Fotografe o código de barras na contracapa">▥ Código de barras<input type="file" accept="image/*" capture="environment" id="isbn-photo" hidden></label>` : ''}
     </form>
-    ${B.busy ? thinking('Consultando a Open Library…') : ''}
+    ${B.busy ? thinking('Procurando o livro…') : ''}
     ${B.error ? `<div class="banner warn">${esc(B.error)}</div>` : ''}
     ${B.results ? `
       <section class="pick">
-        <h2 class="sec">${B.results.length ? `Qual destes? <span>${B.results.length} resultados na Open Library</span>` : 'Não achei na Open Library'}</h2>
-        ${B.results.length ? '' : '<p class="src-hint">Edições em português costumam faltar lá. Tente o título original (ex.: “My System”) ou adicione com o nome que você digitou.</p>'}
+        <h2 class="sec">${B.results.length ? `Qual destes? <span>${B.results.length} resultados</span>` : 'Não encontrei esse livro'}</h2>
+        ${B.results.length ? '' : '<p class="src-hint">Tente o ISBN (na contracapa ou na ficha catalográfica), o nome do autor ou o título original. Você também pode adicionar com o nome que digitou.</p>'}
         <div class="pick-list">
           ${B.results.map((r, i) => `<button class="pick-item" data-pick="${i}">
-            ${r.cover ? `<img src="${esc(r.cover)}" alt="" loading="lazy">` : `<span class="no-cover" style="--h:${coverHue(r.title)}">${esc(r.title.slice(0, 28))}</span>`}
-            <b>${esc(r.title)}</b><small>${esc([r.author, r.year].filter(Boolean).join(' · '))}</small>
-            ${r.chess ? '<span class="badge ok">xadrez</span>' : ''}
+            ${r.cover ? `<img src="${esc(r.cover)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'no-cover',textContent:this.alt}))" >` : `<span class="no-cover" style="--h:${coverHue(r.title)}">${esc(r.title.slice(0, 28))}</span>`}
+            <b>${esc(r.title)}</b><small>${esc([r.author, r.publisher, r.year].filter(Boolean).join(' · '))}</small>
+            ${r.original ? `<small class="orig">Original: ${esc(r.original)}</small>` : ''}
+            <span class="badges">${r.pt ? '<span class="badge pt">português</span>' : ''}${r.chess ? '<span class="badge ok">xadrez</span>' : ''}</span>
           </button>`).join('')}
           <button class="pick-item plain" data-pick="raw"><span class="no-cover">＋</span><b>Usar “${esc(B.q)}”</b><small>adicionar com o nome que digitei</small></button>
         </div>
         <button class="link" data-pick="cancel">Cancelar</button>
       </section>` : ''}
     <div class="shelf">${books.map(bookCover).join('') || '<p class="empty">Sua estante está vazia. Comece procurando um livro acima.</p>'}</div>`;
-  $('#book-form').onsubmit = async e => {
-    e.preventDefault();
-    B.q = new FormData(e.target).get('title').trim();
-    if (!B.q) return;
+
+  const search = async q => {
+    B.q = q;
     Object.assign(B, { busy: true, error: null, results: null });
     renderBooks();
-    try { B.results = await pub_.openLibrarySearch(B.q); }
+    try { B.results = await pub_.bookSearch(q); }
     catch (err) { B.error = err.message + ' Você ainda pode adicionar com o nome digitado.'; B.results = []; }
     B.busy = false;
     if (current === 'livros') renderBooks();
   };
+  $('#book-form').onsubmit = e => {
+    e.preventDefault();
+    const q = new FormData(e.target).get('title').trim();
+    if (q) search(q);
+  };
+  $('#isbn-photo')?.addEventListener('change', async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try { search(await pub_.readIsbnFromImage(f)); }
+    catch (err) { B.error = err.message; renderBooks(); }
+  });
   v.querySelector('.pick')?.addEventListener('click', e => {
     const k = e.target.closest('[data-pick]')?.dataset.pick;
     if (!k) return;
     if (k === 'cancel') { B.results = null; return renderBooks(); }
-    const meta = k === 'raw' ? { title: B.q } : (({ title, author, year, cover, url }) => ({ title, author, year, cover, olUrl: url }))(B.results[+k]);
+    const r = B.results[+k];
+    const meta = k === 'raw' ? { title: B.q } : {
+      title: r.title, author: r.author, year: r.year, cover: r.cover, olUrl: r.url,
+      original: r.original || '', isbn: r.isbn || '', publisher: r.publisher || '', pt: !!r.pt,
+    };
     Object.assign(B, { q: '', results: null, error: null });
     createBook(meta);
   });
@@ -520,9 +549,10 @@ async function findBookContent(book) {
   Object.assign(book, { status: 'loading', error: null });
   save(); refresh();
   try {
-    const r = await ai.findBook(book.author ? `${book.title} — ${book.author}` : book.title);
+    const r = await ai.findBook(book);
     Object.assign(book, {
-      title: book.olUrl ? book.title : r.book?.title || book.title,
+      title: book.olUrl || book.isbn || book.original ? book.title : r.book?.title || book.title,
+      original: book.original || r.book?.original_title || '',
       author: book.author || r.book?.author || '',
       year: book.year || r.book?.year || '',
       summary: r.book?.summary || book.summary || '', notes: r.notes || '',
@@ -551,6 +581,7 @@ function renderBook(v, id) {
     <header class="page-head book-head" style="--h:${coverHue(b.title)}">
       <div class="mini-cover">${bookCover(b)}</div>
       <div><p class="eyebrow">${esc([b.author, b.year].filter(Boolean).join(' · ') || 'Livro')}</p><h1>${esc(b.title)}</h1>
+        ${b.original || b.isbn || b.publisher ? `<p class="sub">${esc([b.original && `Título original: ${b.original}`, b.publisher, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).join(' · '))}</p>` : ''}
         ${b.summary ? `<p class="lede">${esc(b.summary)}</p>` : ''}
         <div class="actions small">
           <button data-b="find" class="${items.length ? '' : 'primary'}" ${b.status === 'loading' ? 'disabled' : ''}>${b.status === 'loading' ? 'Procurando…' : items.some(i => i.auto) ? 'Procurar de novo' : 'Procurar partidas e diagramas'}</button>
