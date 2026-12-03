@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Mesa de Estudos · Xadrez</title>
+  <meta name="theme-color" content="#15120f">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="app">
+    <nav class="rail" aria-label="Seções">
+      <a class="brand" href="#/tabuleiro" aria-label="Mesa de Estudos">
+        <img src="icons/icon.svg" alt="">
+      </a>
+      <a href="#/tabuleiro" data-nav="tabuleiro"><img src="https://lichess1.org/assets/piece/cburnett/wK.svg" alt=""><span>Tabuleiro</span></a>
+      <a href="#/livros" data-nav="livros"><img src="https://lichess1.org/assets/piece/cburnett/wB.svg" alt=""><span>Livros</span></a>
+      <a href="#/foto" data-nav="foto"><img src="https://lichess1.org/assets/piece/cburnett/wN.svg" alt=""><span>Foto</span></a>
+      <a href="#/buscar" data-nav="buscar"><img src="https://lichess1.org/assets/piece/cburnett/wQ.svg" alt=""><span>Buscar</span></a>
+      <a href="#/biblioteca" data-nav="biblioteca"><img src="https://lichess1.org/assets/piece/cburnett/wR.svg" alt=""><span>Biblioteca</span></a>
+      <a href="#/ajustes" data-nav="ajustes" class="settings-link"><img src="https://lichess1.org/assets/piece/cburnett/wP.svg" alt=""><span>Ajustes</span></a>
+    </nav>
+
+    <main>
+      <!-- TABULEIRO -->
+      <section class="view" data-view="tabuleiro">
+        <div class="study">
+          <div class="board-wrap">
+            <div id="board"></div>
+            <div class="nav-controls">
+              <button data-act="first" title="Início (Home)">⏮</button>
+              <button data-act="prev" title="Lance anterior (←)">◀</button>
+              <button data-act="next" title="Próximo lance (→)">▶</button>
+              <button data-act="last" title="Final (End)">⏭</button>
+              <button data-act="flip" title="Virar tabuleiro (F)">⇅</button>
+            </div>
+          </div>
+          <aside class="panel" id="study-panel"></aside>
+        </div>
+      </section>
+
+      <!-- LIVROS -->
+      <section class="view" data-view="livros"></section>
+
+      <!-- FOTO -->
+      <section class="view" data-view="foto"></section>
+
+      <!-- BUSCAR -->
+      <section class="view" data-view="buscar"></section>
+
+      <!-- BIBLIOTECA -->
+      <section class="view" data-view="biblioteca"></section>
+
+      <!-- AJUSTES -->
+      <section class="view" data-view="ajustes"></section>
+    </main>
+  </div>
+
+  <div id="modal" class="modal" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
