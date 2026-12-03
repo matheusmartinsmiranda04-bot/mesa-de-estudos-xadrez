@@ -2,6 +2,7 @@ import { Chess } from 'https://esm.sh/chess.js@1.0.0';
 import { Board, parseFen, mapToFen, miniBoard, pieceUrl, START_FEN } from './board.js';
 import { store, uid } from './store.js';
 import * as ai from './claude.js';
+import * as pub_ from './public.js';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -137,12 +138,12 @@ function askPromotion(color) {
   });
 }
 
-async function onMove(from, to) {
+async function onMove(from, to, promo) {
   const g = newGame(S.line[S.idx].fen);
   if (!g) return;
   const piece = g.get(from);
-  let promotion;
-  if (piece?.type === 'p' && (to[1] === '8' || to[1] === '1')) {
+  let promotion = promo;
+  if (!promotion && piece?.type === 'p' && (to[1] === '8' || to[1] === '1')) {
     promotion = await askPromotion(piece.color);
     if (!promotion) { renderStudy(); return; }
   }
@@ -234,6 +235,7 @@ function renderStudy() {
       <button data-act="save" class="primary">Salvar</button>
     </div>
     <div class="actions small">
+      <button data-act="masters">♔ Mestres nesta posição</button>
       <button data-act="copyfen">Copiar FEN</button>
       <button data-act="copypgn">Copiar PGN</button>
       <a href="https://lichess.org/analysis/${cur.fen.replace(/ /g, '_')}" target="_blank" rel="noopener">Analisar com motor ↗</a>
@@ -291,6 +293,52 @@ function pasteDialog() {
   };
 }
 
+/** Base de mestres do Lichess: lances mais jogados e partidas de mestres na posição atual. */
+async function mastersDialog() {
+  const fen = S.line[S.idx].fen;
+  const m = modal(`<h3>Mestres nesta posição</h3>${thinking('Consultando a base de mestres do Lichess…')}`);
+  let data;
+  try { data = await pub_.mastersAtPosition(fen); }
+  catch (e) { m.el.querySelector('.sheet').innerHTML = `<h3>Mestres nesta posição</h3><div class="banner warn">${esc(e.message)}</div><div class="actions"><button data-close>Fechar</button></div>`; return; }
+  const total = data.white + data.draws + data.black;
+  const pct = (n, t) => t ? Math.round(n / t * 100) : 0;
+  const bar = (w, d, b) => { const t = w + d + b; return `<span class="wdb"><i class="w" style="width:${pct(w, t)}%">${pct(w, t) > 12 ? pct(w, t) + '%' : ''}</i><i class="d" style="width:${pct(d, t)}%">${pct(d, t) > 12 ? pct(d, t) + '%' : ''}</i><i class="b" style="width:${pct(b, t)}%">${pct(b, t) > 12 ? pct(b, t) + '%' : ''}</i></span>`; };
+  const res = g => g.winner === 'white' ? '1-0' : g.winner === 'black' ? '0-1' : '½-½';
+  m.el.querySelector('.sheet').classList.add('wide');
+  m.el.querySelector('.sheet').innerHTML = `
+    <h3>Mestres nesta posição</h3>
+    ${data.opening ? `<p class="meta">${esc(data.opening.eco)} · ${esc(data.opening.name)}</p>` : ''}
+    ${!total ? '<p class="empty">Nenhuma partida de mestre chegou a esta posição.</p>' : `
+    <p class="meta">${total.toLocaleString('pt-BR')} partidas de mestres (2200+ FIDE) · toque num lance para jogá-lo</p>
+    <div class="explorer">${data.moves.map(mv => `<button data-san="${esc(mv.san)}"><b>${fig(mv.san)}</b><span class="n">${(mv.white + mv.draws + mv.black).toLocaleString('pt-BR')}</span>${bar(mv.white, mv.draws, mv.black)}</button>`).join('')}</div>
+    ${data.topGames?.length ? `<h4>Partidas de destaque</h4><div class="top-games">${data.topGames.map(g => `<button data-game="${g.id}"><span>${esc(g.white.name)} <small>${g.white.rating}</small></span><b>${res(g)}</b><span>${esc(g.black.name)} <small>${g.black.rating}</small></span><em>${g.year}</em></button>`).join('')}</div>` : ''}`}
+    <div class="actions"><button data-close>Fechar</button></div>`;
+  m.el.querySelector('.sheet').onclick = async e => {
+    const san = e.target.closest('[data-san]')?.dataset.san;
+    if (san) {
+      const g = newGame(fen); const mv = g.move(san);
+      m.close(); onMoveSan(mv); return;
+    }
+    const id = e.target.closest('[data-game]')?.dataset.game;
+    if (!id) return;
+    e.target.closest('[data-game]').disabled = true;
+    try {
+      const pgn = await pub_.mastersPgn(id);
+      const { headers, sans } = parsePgn(pgn);
+      const place = fen.split(' ')[0];
+      m.close();
+      loadStudy({
+        startFen: headers.FEN || START_FEN, sans, headers, title: `${headers.White} – ${headers.Black}`,
+        sub: [headers.Event, (headers.Date || '').slice(0, 4), headers.Result].filter(v => v && v !== '?').join(' · '),
+      });
+      const i = S.line.findIndex(p => p.fen.split(' ')[0] === place);
+      if (i > 0) go(i);
+    } catch (err) { toast(err.message); }
+  };
+}
+
+function onMoveSan(mv) { onMove(mv.from, mv.to, mv.promotion); }
+
 function bookOptions(selected) {
   return `<option value="">— Nenhum —</option>` + store.data.books.map(b => `<option value="${b.id}" ${b.id === selected ? 'selected' : ''}>${esc(b.title)}</option>`).join('');
 }
@@ -339,6 +387,7 @@ $('.view[data-view="tabuleiro"]').addEventListener('click', async e => {
     case 'edit': return startEditor();
     case 'new': return loadStudy({ title: 'Posição inicial' });
     case 'save': return saveDialog();
+    case 'masters': return mastersDialog();
     case 'copyfen': await navigator.clipboard.writeText(S.line[S.idx].fen); return toast('FEN copiada');
     case 'copypgn': await navigator.clipboard.writeText(linePgn(S.line, S.headers)); return toast('PGN copiado');
     case 'ed-start': S.editMap = { ...parseFen(START_FEN).map }; S.editTurn = 'w'; return renderStudy();
@@ -398,6 +447,17 @@ function bindCards(root, getItem) {
 
 /* ---------------- livros ---------------- */
 const coverHue = s => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+const B = { q: '', busy: false, results: null, error: null };
+
+function bookCover(b) {
+  const count = b.status === 'loading' ? '<span class="dot-pulse"></span>' : b.status === 'error' ? 'erro' : `${b.count ?? 0} itens`;
+  return `<a class="book ${b.status}${b.cover ? ' has-cover' : ''}" href="#/livros/${b.id}" style="--h:${coverHue(b.title)}">
+    ${b.cover ? `<img class="cover-img" src="${esc(b.cover)}" alt="" loading="lazy">` : ''}
+    <span class="spine"></span>
+    ${b.cover ? '' : `<span class="cover-title">${esc(b.title)}</span><span class="cover-author">${esc(b.author || '')}</span>`}
+    <span class="cover-count">${count}</span>
+  </a>`;
+}
 
 function renderBooks(arg) {
   const v = $('.view[data-view="livros"]');
@@ -405,35 +465,67 @@ function renderBooks(arg) {
   const books = store.data.books;
   v.innerHTML = `
     <header class="page-head"><p class="eyebrow">Estante</p><h1>Seus livros</h1>
-      <p class="lede">Digite o nome de um livro e eu procuro as partidas e diagramas dele para você estudar.</p></header>
+      <p class="lede">Digite o nome de um livro. Eu identifico o livro na Open Library (grátis) e, com a chave do Claude configurada, procuro as partidas e diagramas dele.</p></header>
     <form class="search-bar" id="book-form">
-      <input name="title" placeholder="Ex.: Meu Sistema — Nimzowitsch" autocomplete="off" required>
-      <button class="primary">Adicionar livro</button>
+      <input name="title" value="${esc(B.q)}" placeholder="Ex.: Meu Sistema — Nimzowitsch" autocomplete="off" required>
+      <button class="primary" ${B.busy ? 'disabled' : ''}>Procurar livro</button>
     </form>
-    <div class="shelf">${books.map(b => `
-      <a class="book ${b.status}" href="#/livros/${b.id}" style="--h:${coverHue(b.title)}">
-        <span class="spine"></span>
-        <span class="cover-title">${esc(b.title)}</span>
-        <span class="cover-author">${esc(b.author || (b.status === 'loading' ? 'procurando…' : ''))}</span>
-        <span class="cover-count">${b.status === 'loading' ? '<span class="dot-pulse"></span>' : b.status === 'error' ? 'erro' : `${b.count ?? 0} itens`}</span>
-      </a>`).join('') || '<p class="empty">Sua estante está vazia. Comece adicionando um livro acima.</p>'}</div>`;
-  $('#book-form').onsubmit = e => {
+    ${B.busy ? thinking('Consultando a Open Library…') : ''}
+    ${B.error ? `<div class="banner warn">${esc(B.error)}</div>` : ''}
+    ${B.results ? `
+      <section class="pick">
+        <h2 class="sec">${B.results.length ? `Qual destes? <span>${B.results.length} resultados na Open Library</span>` : 'Não achei na Open Library'}</h2>
+        ${B.results.length ? '' : '<p class="src-hint">Edições em português costumam faltar lá. Tente o título original (ex.: “My System”) ou adicione com o nome que você digitou.</p>'}
+        <div class="pick-list">
+          ${B.results.map((r, i) => `<button class="pick-item" data-pick="${i}">
+            ${r.cover ? `<img src="${esc(r.cover)}" alt="" loading="lazy">` : `<span class="no-cover" style="--h:${coverHue(r.title)}">${esc(r.title.slice(0, 28))}</span>`}
+            <b>${esc(r.title)}</b><small>${esc([r.author, r.year].filter(Boolean).join(' · '))}</small>
+            ${r.chess ? '<span class="badge ok">xadrez</span>' : ''}
+          </button>`).join('')}
+          <button class="pick-item plain" data-pick="raw"><span class="no-cover">＋</span><b>Usar “${esc(B.q)}”</b><small>adicionar com o nome que digitei</small></button>
+        </div>
+        <button class="link" data-pick="cancel">Cancelar</button>
+      </section>` : ''}
+    <div class="shelf">${books.map(bookCover).join('') || '<p class="empty">Sua estante está vazia. Comece procurando um livro acima.</p>'}</div>`;
+  $('#book-form').onsubmit = async e => {
     e.preventDefault();
-    const title = new FormData(e.target).get('title').trim();
-    if (title) addBook(title);
+    B.q = new FormData(e.target).get('title').trim();
+    if (!B.q) return;
+    Object.assign(B, { busy: true, error: null, results: null });
+    renderBooks();
+    try { B.results = await pub_.openLibrarySearch(B.q); }
+    catch (err) { B.error = err.message + ' Você ainda pode adicionar com o nome digitado.'; B.results = []; }
+    B.busy = false;
+    if (current === 'livros') renderBooks();
   };
+  v.querySelector('.pick')?.addEventListener('click', e => {
+    const k = e.target.closest('[data-pick]')?.dataset.pick;
+    if (!k) return;
+    if (k === 'cancel') { B.results = null; return renderBooks(); }
+    const meta = k === 'raw' ? { title: B.q } : (({ title, author, year, cover, url }) => ({ title, author, year, cover, olUrl: url }))(B.results[+k]);
+    Object.assign(B, { q: '', results: null, error: null });
+    createBook(meta);
+  });
 }
 
-async function addBook(title, existing) {
-  const book = existing || { id: uid(), title, createdAt: Date.now() };
+function createBook(meta) {
+  const book = { id: uid(), createdAt: Date.now(), status: 'ok', count: 0, ...meta };
+  store.data.books.unshift(book);
+  save();
+  location.hash = '#/livros/' + book.id;
+  if (store.data.settings.apiKey) findBookContent(book);
+}
+
+async function findBookContent(book) {
   Object.assign(book, { status: 'loading', error: null });
-  if (!existing) store.data.books.unshift(book);
   save(); refresh();
   try {
-    const r = await ai.findBook(title);
+    const r = await ai.findBook(book.author ? `${book.title} — ${book.author}` : book.title);
     Object.assign(book, {
-      title: r.book?.title || title, author: r.book?.author || '', year: r.book?.year || '',
-      summary: r.book?.summary || '', notes: r.notes || '',
+      title: book.olUrl ? book.title : r.book?.title || book.title,
+      author: book.author || r.book?.author || '',
+      year: book.year || r.book?.year || '',
+      summary: r.book?.summary || book.summary || '', notes: r.notes || '',
     });
     store.data.items = store.data.items.filter(i => !(i.bookId === book.id && i.auto));
     const items = (r.items || []).map(x => normalizeItem(x, { bookId: book.id, auto: true })).filter(Boolean);
@@ -451,27 +543,35 @@ function renderBook(v, id) {
   const b = store.data.books.find(x => x.id === id);
   if (!b) { location.hash = '#/livros'; return; }
   const items = store.data.items.filter(i => i.bookId === id);
+  b.count = items.length;
   const games = items.filter(i => i.kind === 'game'), diagrams = items.filter(i => i.kind === 'diagram');
+  const hasKey = !!store.data.settings.apiKey;
   v.innerHTML = `
     <a class="back" href="#/livros">← Estante</a>
     <header class="page-head book-head" style="--h:${coverHue(b.title)}">
-      <div class="book mini-cover"><span class="spine"></span><span class="cover-title">${esc(b.title)}</span></div>
+      <div class="mini-cover">${bookCover(b)}</div>
       <div><p class="eyebrow">${esc([b.author, b.year].filter(Boolean).join(' · ') || 'Livro')}</p><h1>${esc(b.title)}</h1>
         ${b.summary ? `<p class="lede">${esc(b.summary)}</p>` : ''}
         <div class="actions small">
-          <button data-b="retry">${b.status === 'loading' ? 'Procurando…' : 'Procurar de novo'}</button>
+          <button data-b="find" class="${items.length ? '' : 'primary'}" ${b.status === 'loading' ? 'disabled' : ''}>${b.status === 'loading' ? 'Procurando…' : items.some(i => i.auto) ? 'Procurar de novo' : 'Procurar partidas e diagramas'}</button>
           <a href="#/foto?book=${b.id}">+ Diagrama por foto</a>
+          ${b.olUrl ? `<a href="${esc(b.olUrl)}" target="_blank" rel="noopener">Open Library ↗</a>` : ''}
           <button data-b="delete">Excluir livro</button>
         </div></div>
     </header>
+    ${!hasKey && b.status !== 'loading' ? `<div class="banner">Para eu procurar as partidas e diagramas deste livro automaticamente, configure a chave do Claude em <a href="#/ajustes">Ajustes</a>. Sem ela, você pode adicionar diagramas por foto ou salvar partidas da busca.</div>` : ''}
     ${b.status === 'loading' ? thinking('Folheando o livro e procurando partidas e diagramas… isso pode levar 1–2 minutos.') : ''}
     ${b.status === 'error' ? `<div class="banner warn">${esc(b.error)}</div>` : ''}
     ${b.notes ? `<p class="note">${esc(b.notes)}</p>` : ''}
-    ${diagrams.length ? `<h2 class="sec">Diagramas <span>${diagrams.length}</span></h2><div class="cards" id="bk-d">${diagrams.map(i => itemCard(i)).join('')}</div>` : ''}
-    ${games.length ? `<h2 class="sec">Partidas <span>${games.length}</span></h2><div class="cards" id="bk-g">${games.map(i => itemCard(i)).join('')}</div>` : ''}
-    ${!items.length && b.status === 'ok' ? '<p class="empty">Nada encontrado ainda. Você pode adicionar diagramas por foto.</p>' : ''}`;
+    ${diagrams.length ? `<h2 class="sec">Diagramas <span>${diagrams.length}</span></h2><div class="cards">${diagrams.map(i => itemCard(i)).join('')}</div>` : ''}
+    ${games.length ? `<h2 class="sec">Partidas <span>${games.length}</span></h2><div class="cards">${games.map(i => itemCard(i)).join('')}</div>` : ''}
+    ${!items.length && b.status === 'ok' && hasKey ? '<p class="empty">Nada encontrado ainda.</p>' : ''}`;
+  v.querySelector('.mini-cover a').removeAttribute('href');
   v.querySelectorAll('.cards').forEach(c => bindCards(c, card => store.data.items.find(i => i.id === card.dataset.id)));
-  v.querySelector('[data-b="retry"]').onclick = () => b.status !== 'loading' && addBook(b.title, b);
+  v.querySelector('[data-b="find"]').onclick = () => {
+    if (!store.data.settings.apiKey) { toast('Configure a chave do Claude em Ajustes primeiro.'); return; }
+    findBookContent(b);
+  };
   v.querySelector('[data-b="delete"]').onclick = () => {
     if (!confirm(`Excluir "${b.title}" e os itens encontrados automaticamente?`)) return;
     store.data.books = store.data.books.filter(x => x.id !== id);
@@ -556,33 +656,76 @@ async function readPhoto() {
 let pendingBookForSave = null;
 
 /* ---------------- buscar ---------------- */
-const Q = { white: '', black: '', extra: '', busy: false, results: [], notes: '', error: null };
+const SOURCES = {
+  lichess: { label: 'Lichess', icon: 'N', hint: 'Partidas de contas do Lichess (nome de usuário). Grátis, sem chave. Ex.: DrNykterstein (Carlsen), penguingim1, Firouzja2003.', ph: ['Usuário do Lichess', 'Adversário (usuário, opcional)'] },
+  chesscom: { label: 'Chess.com', icon: 'P', hint: 'Partidas de contas do Chess.com (nome de usuário), dos últimos 12 meses. Grátis, sem chave. Ex.: Hikaru, MagnusCarlsen, GothamChess.', ph: ['Usuário do Chess.com', 'Adversário (usuário, opcional)'] },
+  mestres: { label: 'Mestres históricos', icon: 'K', hint: 'Partidas clássicas pelo nome dos jogadores (ex.: Tal x Botvinnik), pesquisadas na web pelo Claude. Precisa da chave em Ajustes.', ph: ['Jogador (ex.: Tal)', 'Adversário (opcional)'] },
+};
+const Q = { src: null, white: '', black: '', extra: '', perf: '', busy: false, results: [], notes: '', error: null };
 
 function renderSearch() {
+  Q.src ??= store.data.settings.apiKey ? 'mestres' : 'lichess';
+  const src = SOURCES[Q.src];
+  const pub = Q.src !== 'mestres';
   const v = $('.view[data-view="buscar"]');
   v.innerHTML = `
     <header class="page-head"><p class="eyebrow">Arquivo</p><h1>Buscar partidas</h1>
-      <p class="lede">Escreva o nome dos jogadores. Só um nome traz as partidas mais conhecidas dele; dois nomes trazem os confrontos diretos.</p></header>
+      <p class="lede">Escreva o nome dos jogadores. Só um nome traz as partidas dele; dois nomes trazem os confrontos diretos.</p></header>
+    <div class="src-tabs" role="tablist">${Object.entries(SOURCES).map(([k, s]) => `
+      <button role="tab" data-src="${k}" class="${Q.src === k ? 'on' : ''}"><img src="${pieceUrl(s.icon)}" alt="">${s.label}${k === 'mestres' ? '<small>Claude</small>' : '<small>grátis</small>'}</button>`).join('')}</div>
+    <p class="src-hint">${esc(src.hint)}</p>
     <form class="versus" id="q-form">
-      <label><span class="side w"></span><input name="white" value="${esc(Q.white)}" placeholder="Jogador (ex.: Tal)" required></label>
+      <label><span class="side w"></span><input name="white" value="${esc(Q.white)}" placeholder="${src.ph[0]}" list="${pub && Q.src === 'lichess' ? 'lichess-users' : ''}" autocomplete="off" required></label>
       <span class="vs">vs</span>
-      <label><span class="side b"></span><input name="black" value="${esc(Q.black)}" placeholder="Adversário (opcional)"></label>
-      <input name="extra" class="extra" value="${esc(Q.extra)}" placeholder="Filtro opcional: torneio, ano, abertura… (ex.: Mundial 1960)">
+      <label><span class="side b"></span><input name="black" value="${esc(Q.black)}" placeholder="${src.ph[1]}" list="${pub && Q.src === 'lichess' ? 'lichess-users' : ''}" autocomplete="off"></label>
+      ${pub
+        ? `<select name="perf" class="extra"><option value="">Todos os ritmos</option>${[['bullet', 'Bullet'], ['blitz', 'Blitz'], ['rapid', 'Rápida'], ['classical', 'Clássica'], ['daily', 'Por correspondência']].map(([k, t]) => `<option value="${k}" ${Q.perf === k ? 'selected' : ''}>${t}</option>`).join('')}</select>`
+        : `<input name="extra" class="extra" value="${esc(Q.extra)}" placeholder="Filtro opcional: torneio, ano, abertura… (ex.: Mundial 1960)">`}
       <button class="primary" ${Q.busy ? 'disabled' : ''}>Buscar</button>
+      <datalist id="lichess-users"></datalist>
     </form>
-    ${Q.busy ? thinking('Vasculhando bases de partidas…') : ''}
+    ${Q.busy ? thinking(pub ? `Consultando o ${src.label}…` : 'Vasculhando bases de partidas…') : ''}
     ${Q.error ? `<div class="banner warn">${esc(Q.error)}</div>` : ''}
     ${Q.notes ? `<p class="note">${esc(Q.notes)}</p>` : ''}
     <div class="cards" id="q-res">${Q.results.map((it, i) => itemCard(it, { saved: false, idx: i })).join('')}</div>`;
+
+  v.querySelector('.src-tabs').onclick = e => {
+    const k = e.target.closest('[data-src]')?.dataset.src;
+    if (k && k !== Q.src && !Q.busy) { Object.assign(Q, { src: k, results: [], notes: '', error: null }); renderSearch(); }
+  };
+
+  if (Q.src === 'lichess') {
+    let t;
+    v.querySelectorAll('#q-form input[list]').forEach(inp => inp.addEventListener('input', () => {
+      clearTimeout(t);
+      t = setTimeout(async () => {
+        const names = await pub_.lichessAutocomplete(inp.value.trim()).catch(() => []);
+        $('#lichess-users').innerHTML = names.map(n => `<option value="${esc(n)}">`).join('');
+      }, 250);
+    }));
+  }
+
   $('#q-form').onsubmit = async e => {
     e.preventDefault();
     const f = new FormData(e.target);
-    Object.assign(Q, { white: f.get('white').trim(), black: f.get('black').trim(), extra: f.get('extra').trim(), busy: true, error: null, results: [], notes: '' });
+    Object.assign(Q, {
+      white: f.get('white').trim(), black: (f.get('black') || '').trim(),
+      extra: (f.get('extra') ?? Q.extra).trim(), perf: f.get('perf') ?? Q.perf,
+      busy: true, error: null, results: [], notes: '',
+    });
+    const src = Q.src;
     renderSearch();
     try {
-      const r = await ai.searchGames(Q);
-      Q.results = (r.items || []).map(x => normalizeItem({ ...x, type: 'game' })).filter(Boolean);
-      Q.notes = r.notes || (Q.results.length ? '' : 'Nenhuma partida encontrada.');
+      let raw;
+      if (src === 'lichess') raw = await pub_.lichessGames({ user: Q.white, vs: Q.black, perf: Q.perf });
+      else if (src === 'chesscom') raw = await pub_.chesscomGames({ user: Q.white, vs: Q.black, perf: Q.perf });
+      else {
+        const r = await ai.searchGames(Q);
+        raw = (r.items || []).map(x => ({ ...x, type: 'game' }));
+        Q.notes = r.notes || '';
+      }
+      Q.results = raw.map(x => normalizeItem(x)).filter(Boolean);
+      if (!Q.results.length) Q.notes ||= 'Nenhuma partida encontrada.';
     } catch (err) { Q.error = err.message; }
     Q.busy = false;
     if (current === 'buscar') renderSearch();

@@ -1,7 +1,7 @@
 // Service worker: app funciona offline (tabuleiro, biblioteca). Livros/busca/foto precisam de internet.
-const CACHE = 'mesa-estudos-v1';
+const CACHE = 'mesa-estudos-v2';
 const SHELL = [
-  './', './index.html', './css/style.css', './js/app.js', './js/board.js', './js/store.js', './js/claude.js',
+  './', './index.html', './css/style.css', './js/app.js', './js/board.js', './js/store.js', './js/claude.js', './js/public.js',
   './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
 ];
 
