@@ -487,7 +487,8 @@ function renderBooks(arg) {
       <button class="primary" ${B.busy ? 'disabled' : ''}>Procurar livro</button>
       ${scan ? `<label class="btn scan" title="Fotografe o código de barras na contracapa">▥ Código de barras<input type="file" accept="image/*" capture="environment" id="isbn-photo" hidden></label>` : ''}
     </form>
-    <div class="actions small import-row"><button id="kindle-btn" type="button"><span class="kindle-ico">K</span> Importar do Kindle</button></div>
+    <div class="actions small import-row"><button id="kindle-btn" type="button"><span class="kindle-ico">K</span> Importar do Kindle</button>
+      <label class="btn" title="Arquivo .pgn com as partidas e diagramas de um livro">♞ Importar arquivo PGN<input type="file" id="pgn-file" accept=".pgn,text/plain,application/x-chess-pgn" hidden></label></div>
     ${B.busy ? thinking('Procurando o livro…') : ''}
     ${B.error ? `<div class="banner warn">${esc(B.error)}</div>` : ''}
     ${B.results ? `
@@ -508,6 +509,7 @@ function renderBooks(arg) {
     <div class="shelf">${books.map(bookCover).join('') || '<p class="empty">Sua estante está vazia. Comece procurando um livro acima.</p>'}</div>`;
 
   $('#kindle-btn').onclick = kindleDialog;
+  $('#pgn-file').onchange = e => importPgnFile(e.target.files[0]);
   const search = async q => {
     B.q = q;
     Object.assign(B, { busy: true, error: null, results: null });
@@ -648,6 +650,56 @@ async function enrichBooks(books) {
   }
 }
 
+/* ---------- Arquivo PGN de um livro ---------- */
+// Um .pgn com várias partidas. Entradas só com [FEN] e sem lances viram diagramas (legenda no [Event]).
+// Cabeçalhos opcionais [BookTitle], [BookAuthor], [BookYear], [BookPublisher], [BookISBN] identificam o livro;
+// [Note] vira a nota do item.
+export function pgnToItems(text) {
+  const parts = text.replace(/^﻿/, '').replace(/\r/g, '').split(/\n(?=\[Event\s)/).map(s => s.trim()).filter(s => /\S/.test(s));
+  let meta = null;
+  const raws = [];
+  for (const g of parts) {
+    const { headers, sans } = parsePgn(g);
+    if (!meta && headers.BookTitle) {
+      meta = { title: headers.BookTitle, author: headers.BookAuthor || '', year: headers.BookYear || '', publisher: headers.BookPublisher || '', isbn: headers.BookISBN || '' };
+    }
+    const caption = headers.Event && headers.Event !== '?' ? headers.Event : '';
+    if (!sans.length && headers.FEN) raws.push({ type: 'diagram', fen: headers.FEN, caption: caption || 'Diagrama', note: headers.Note || '' });
+    else if (sans.length) raws.push({ type: 'game', pgn: g.replace(/\[Book\w*\s+"[^"]*"\]\n?/g, ''), note: headers.Note || '' });
+  }
+  return { meta, raws };
+}
+
+async function importPgnFile(file, book) {
+  if (!file) return;
+  let parsed;
+  try { parsed = pgnToItems(await file.text()); } catch { toast('Não consegui ler esse arquivo.'); return; }
+  const { meta, raws } = parsed;
+  if (!raws.length) { toast('Não encontrei partidas nem diagramas nesse arquivo.'); return; }
+  if (!book) {
+    const title = meta?.title || file.name.replace(/\.pgn$/i, '');
+    book = store.data.books.find(b => b.title.toLowerCase() === title.toLowerCase());
+    if (!book) {
+      book = { id: uid(), createdAt: Date.now(), status: 'ok', count: 0, title, ...(meta || {}) };
+      store.data.books.unshift(book);
+    }
+  }
+  // Não duplica o que já está no livro (mesma posição de diagrama ou mesmo PGN).
+  const have = new Set(store.data.items.filter(i => i.bookId === book.id).map(i => i.kind === 'diagram' ? 'd' + i.fen : 'g' + i.white + i.black + i.fen));
+  const items = raws.map(r => normalizeItem(r, { bookId: book.id })).filter(Boolean)
+    .filter(i => !have.has(i.kind === 'diagram' ? 'd' + i.fen : 'g' + i.white + i.black + i.fen));
+  items.forEach(i => { if (i.note === i.title) i.note = ''; });
+  store.data.items.push(...items);
+  book.count = store.data.items.filter(i => i.bookId === book.id).length;
+  save();
+  const g = items.filter(i => i.kind === 'game').length, d = items.length - g;
+  toast(items.length
+    ? `“${book.title}”: ${g} partida${g === 1 ? '' : 's'} e ${d} diagrama${d === 1 ? '' : 's'} importados`
+    : `Tudo desse arquivo já estava em “${book.title}”.`);
+  if (location.hash === '#/livros/' + book.id) refresh(); else location.hash = '#/livros/' + book.id;
+  if (!book.cover) enrichBooks([book]);
+}
+
 /** Destaques do Kindle na página do livro; trechos que são lances viram partida no tabuleiro. */
 function highlightsHtml(b) {
   const hs = b.highlights || [];
@@ -728,6 +780,7 @@ function renderBook(v, id) {
         <div class="actions small">
           <button data-b="find" class="${items.length ? '' : 'primary'}" ${b.status === 'loading' ? 'disabled' : ''}>${b.status === 'loading' ? 'Procurando…' : items.some(i => i.auto) ? 'Procurar de novo' : 'Procurar partidas e diagramas'}</button>
           <a href="#/foto?book=${b.id}">+ Diagrama por foto</a>
+          <label class="btn">+ Importar PGN<input type="file" id="pgn-book" accept=".pgn,text/plain,application/x-chess-pgn" hidden></label>
           ${b.olUrl ? `<a href="${esc(b.olUrl)}" target="_blank" rel="noopener">Open Library ↗</a>` : ''}
           <button data-b="delete">Excluir livro</button>
         </div></div>
@@ -741,6 +794,7 @@ function renderBook(v, id) {
     ${!items.length && b.status === 'ok' && hasKey ? '<p class="empty">Nada encontrado ainda.</p>' : ''}
     ${highlightsHtml(b)}`;
   bindHighlights(v, b);
+  $('#pgn-book').onchange = e => importPgnFile(e.target.files[0], b);
   v.querySelector('.mini-cover a').removeAttribute('href');
   v.querySelectorAll('.cards').forEach(c => bindCards(c, card => store.data.items.find(i => i.id === card.dataset.id)));
   v.querySelector('[data-b="find"]').onclick = () => {
