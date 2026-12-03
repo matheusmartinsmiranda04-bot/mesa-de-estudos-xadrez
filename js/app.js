@@ -3,6 +3,7 @@ import { Board, parseFen, mapToFen, miniBoard, pieceUrl, START_FEN } from './boa
 import { store, uid } from './store.js';
 import * as ai from './claude.js';
 import * as pub_ from './public.js';
+import * as kindle from './kindle.js';
 
 /* ---------------- utilidades ---------------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -461,11 +462,13 @@ const coverHue = s => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 
 const B = { q: '', busy: false, results: null, error: null };
 
 function bookCover(b) {
-  const count = b.status === 'loading' ? '<span class="dot-pulse"></span>' : b.status === 'error' ? 'erro' : `${b.count ?? 0} itens`;
+  const count = b.status === 'loading' ? '<span class="dot-pulse"></span>' : b.status === 'error' ? 'erro'
+    : b.count ? `${b.count} itens` : b.highlights?.length ? `${b.highlights.length} destaques` : '0 itens';
   return `<a class="book ${b.status}${b.cover ? ' has-cover' : ''}" href="#/livros/${b.id}" style="--h:${coverHue(b.title)}">
     ${b.cover ? `<img class="cover-img" src="${esc(b.cover)}" alt="" loading="lazy">` : ''}
     <span class="spine"></span>
     ${b.cover ? '' : `<span class="cover-title">${esc(b.title)}</span><span class="cover-author">${esc(b.author || '')}</span>`}
+    ${b.kindle ? '<span class="kd-flag">Kindle</span>' : ''}
     <span class="cover-count">${count}</span>
   </a>`;
 }
@@ -484,6 +487,7 @@ function renderBooks(arg) {
       <button class="primary" ${B.busy ? 'disabled' : ''}>Procurar livro</button>
       ${scan ? `<label class="btn scan" title="Fotografe o código de barras na contracapa">▥ Código de barras<input type="file" accept="image/*" capture="environment" id="isbn-photo" hidden></label>` : ''}
     </form>
+    <div class="actions small import-row"><button id="kindle-btn" type="button"><span class="kindle-ico">K</span> Importar do Kindle</button></div>
     ${B.busy ? thinking('Procurando o livro…') : ''}
     ${B.error ? `<div class="banner warn">${esc(B.error)}</div>` : ''}
     ${B.results ? `
@@ -503,6 +507,7 @@ function renderBooks(arg) {
       </section>` : ''}
     <div class="shelf">${books.map(bookCover).join('') || '<p class="empty">Sua estante está vazia. Comece procurando um livro acima.</p>'}</div>`;
 
+  $('#kindle-btn').onclick = kindleDialog;
   const search = async q => {
     B.q = q;
     Object.assign(B, { busy: true, error: null, results: null });
@@ -534,6 +539,143 @@ function renderBooks(arg) {
     };
     Object.assign(B, { q: '', results: null, error: null });
     createBook(meta);
+  });
+}
+
+/* ---------- Kindle ---------- */
+function kindleDialog() {
+  const m = modal(`
+    <h3>Importar do Kindle</h3>
+    <p class="meta">A Amazon não oferece acesso direto à sua biblioteca Kindle, então o app lê os arquivos que o próprio Kindle gera. Os livros de xadrez já vêm marcados.</p>
+    <div class="kindle-ways">
+      <details open><summary><b>Aparelho Kindle</b> — “My Clippings.txt”</summary>
+        <p>Ligue o Kindle no computador pelo cabo USB, abra a pasta <code>documents</code> e escolha o arquivo <code>My Clippings.txt</code>. Ele traz os livros em que você fez destaques, junto com os destaques e as notas.</p></details>
+      <details><summary><b>App Kindle no celular</b> — caderno exportado</summary>
+        <p>No livro, abra o <i>Caderno</i> (ícone de anotações) → <i>Exportar caderno</i> → envie por e-mail para você mesmo e escolha aqui o arquivo HTML recebido. Um livro por vez, com destaques.</p></details>
+      <details><summary><b>Kindle para PC/Mac</b> — biblioteca inteira</summary>
+        <p>Escolha o arquivo <code>KindleSyncMetadataCache.xml</code>. No Windows ele fica em <code>%LOCALAPPDATA%\\Amazon\\Kindle\\Cache</code>; no Mac, em <code>~/Library/Application Support/Kindle/Cache</code>.</p></details>
+      <details><summary><b>Lista de títulos</b> — colar</summary>
+        <p>Copie os títulos da página <i>Conteúdo e dispositivos</i> da Amazon (ou digite), um por linha. Pode ser “Título — Autor”.</p>
+        <textarea id="kd-list" rows="5" placeholder="Meu Sistema — Aron Nimzowitsch&#10;Fundamentos do Xadrez — Capablanca"></textarea>
+        <div class="actions small"><button id="kd-list-ok" type="button">Ler lista</button></div></details>
+    </div>
+    <label class="drop small">
+      <input type="file" id="kd-file" accept=".txt,.html,.htm,.xml,text/plain,text/html,application/xml" hidden>
+      <b>Escolher arquivo do Kindle</b><small>My Clippings.txt, caderno .html ou KindleSyncMetadataCache.xml</small>
+    </label>
+    <div id="kd-step2"></div>
+    <div class="actions"><button data-close>Fechar</button></div>`);
+  m.el.querySelector('.sheet').classList.add('wide');
+  const show = list => {
+    if (!list.length) { toast('Não encontrei livros nesse arquivo.'); return; }
+    renderKindlePick(m, list);
+  };
+  $('#kd-file').onchange = async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try { show(kindle.parseKindleFile(f.name, await f.text())); }
+    catch { toast('Não consegui ler esse arquivo.'); }
+  };
+  $('#kd-list-ok').onclick = () => show(kindle.parseList($('#kd-list').value));
+}
+
+function renderKindlePick(m, list) {
+  const have = new Set(store.data.books.map(b => b.title.toLowerCase()));
+  list.forEach(b => { b.chess = kindle.looksChess(`${b.title} ${b.author}`); b.exists = have.has(b.title.toLowerCase()); });
+  list.sort((a, b) => b.chess - a.chess || a.title.localeCompare(b.title));
+  const sheet = m.el.querySelector('.sheet');
+  sheet.innerHTML = `
+    <h3>Escolha os livros</h3>
+    <p class="meta">${list.length} livros no arquivo · ${list.filter(b => b.chess).length} parecem de xadrez (já marcados).</p>
+    <div class="actions small"><button data-sel="chess" type="button">Só xadrez</button><button data-sel="all" type="button">Todos</button><button data-sel="none" type="button">Nenhum</button></div>
+    <div class="kindle-list">${list.map((b, i) => `
+      <label class="kd-row"><input type="checkbox" data-i="${i}" ${b.chess ? 'checked' : ''}>
+        <span><b>${esc(b.title)}</b><small>${esc([b.author, b.highlights.length ? `${b.highlights.length} destaques` : ''].filter(Boolean).join(' · '))}</small></span>
+        ${b.chess ? '<span class="badge ok">xadrez</span>' : ''}${b.exists ? '<span class="badge">já na estante</span>' : ''}
+      </label>`).join('')}</div>
+    <div class="actions"><button data-close>Cancelar</button><button class="primary" id="kd-go">Importar</button></div>`;
+  const boxes = [...sheet.querySelectorAll('.kd-row input')];
+  const count = () => { const n = boxes.filter(x => x.checked).length; $('#kd-go').textContent = `Importar ${n} livro${n === 1 ? '' : 's'}`; $('#kd-go').disabled = !n; };
+  count();
+  sheet.querySelectorAll('[data-sel]').forEach(btn => btn.onclick = () => {
+    boxes.forEach(x => { x.checked = btn.dataset.sel === 'all' || (btn.dataset.sel === 'chess' && list[+x.dataset.i].chess); });
+    count();
+  });
+  boxes.forEach(x => x.onchange = count);
+  $('#kd-go').onclick = () => {
+    const chosen = boxes.filter(x => x.checked).map(x => list[+x.dataset.i]);
+    m.close();
+    importKindleBooks(chosen);
+  };
+}
+
+function importKindleBooks(list) {
+  let added = 0, merged = 0;
+  const fresh = [];
+  for (const k of list) {
+    const old = store.data.books.find(b => b.title.toLowerCase() === k.title.toLowerCase());
+    if (old) {
+      // Junta destaques novos sem duplicar.
+      const seen = new Set((old.highlights || []).map(h => h.text));
+      old.highlights = [...(old.highlights || []), ...k.highlights.filter(h => !seen.has(h.text))];
+      old.kindle = true; merged++;
+    } else {
+      const book = {
+        id: uid(), createdAt: Date.now(), status: 'ok', count: 0, kindle: true,
+        title: k.title, author: k.author || '', year: k.year || '', publisher: k.publisher || '', asin: k.asin || '',
+        highlights: k.highlights,
+      };
+      store.data.books.unshift(book); fresh.push(book); added++;
+    }
+  }
+  save(); refresh();
+  toast(`${added} livro${added === 1 ? '' : 's'} importado${added === 1 ? '' : 's'}${merged ? `, ${merged} atualizado${merged === 1 ? '' : 's'}` : ''} do Kindle`);
+  enrichBooks(fresh);
+}
+
+/** Busca capa, ano e título original na Open Library para os livros importados (em segundo plano). */
+async function enrichBooks(books) {
+  const n = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean).slice(0, 2).join(' ');
+  for (const b of books) {
+    try {
+      const res = await pub_.bookSearch(b.title.split(/[:(]/)[0] + (b.author ? ' ' + b.author.split(',')[0] : ''));
+      const hit = res.find(r => n(r.title) === n(b.title)) || res.find(r => r.original && n(r.original) === n(b.title));
+      if (hit) {
+        Object.assign(b, { cover: b.cover || hit.cover, year: b.year || hit.year, olUrl: b.olUrl || hit.url, original: b.original || hit.original || '', author: b.author || hit.author });
+        save(); refresh();
+      }
+    } catch { /* sem capa, tudo bem */ }
+  }
+}
+
+/** Destaques do Kindle na página do livro; trechos que são lances viram partida no tabuleiro. */
+function highlightsHtml(b) {
+  const hs = b.highlights || [];
+  if (!hs.length) return '';
+  return `<h2 class="sec">Destaques do Kindle <span>${hs.length}</span></h2>
+    <div class="highlights">${hs.map((h, i) => {
+      const playable = movesFromText(h.text);
+      return `<blockquote class="hl ${h.type}">
+        <p>${esc(h.text)}</p>
+        <footer>${esc([h.type === 'note' ? 'Nota' : 'Destaque', h.page && `pág. ${h.page}`, h.loc && `posição ${h.loc}`].filter(Boolean).join(' · '))}
+          ${playable ? `<button data-hl="${i}">♟ Ver ${playable} lances no tabuleiro</button>` : ''}</footer>
+      </blockquote>`;
+    }).join('')}</div>`;
+}
+
+function movesFromText(text) {
+  if (!/\d+\s*\.\s*\S/.test(text)) return 0;
+  const { sans } = parsePgn(text);
+  const n = buildLine(START_FEN, sans).line.length - 1;
+  return n >= 4 ? n : 0;
+}
+
+function bindHighlights(v, b) {
+  v.querySelectorAll('[data-hl]').forEach(btn => btn.onclick = () => {
+    const h = b.highlights[+btn.dataset.hl];
+    const { sans } = parsePgn(h.text);
+    loadStudy({ sans, title: b.title, sub: [h.page && `pág. ${h.page}`, h.loc && `posição ${h.loc}`].filter(Boolean).join(' · '), note: h.text.slice(0, 400) });
+    location.hash = '#/tabuleiro';
   });
 }
 
@@ -596,7 +738,9 @@ function renderBook(v, id) {
     ${b.notes ? `<p class="note">${esc(b.notes)}</p>` : ''}
     ${diagrams.length ? `<h2 class="sec">Diagramas <span>${diagrams.length}</span></h2><div class="cards">${diagrams.map(i => itemCard(i)).join('')}</div>` : ''}
     ${games.length ? `<h2 class="sec">Partidas <span>${games.length}</span></h2><div class="cards">${games.map(i => itemCard(i)).join('')}</div>` : ''}
-    ${!items.length && b.status === 'ok' && hasKey ? '<p class="empty">Nada encontrado ainda.</p>' : ''}`;
+    ${!items.length && b.status === 'ok' && hasKey ? '<p class="empty">Nada encontrado ainda.</p>' : ''}
+    ${highlightsHtml(b)}`;
+  bindHighlights(v, b);
   v.querySelector('.mini-cover a').removeAttribute('href');
   v.querySelectorAll('.cards').forEach(c => bindCards(c, card => store.data.items.find(i => i.id === card.dataset.id)));
   v.querySelector('[data-b="find"]').onclick = () => {
